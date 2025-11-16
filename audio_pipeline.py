@@ -49,6 +49,51 @@ def _language_info_for_code(code: Optional[str]) -> tuple:
     return (code_upper, "Unknown")
 
 
+def _extract_date_from_filename(filename: str) -> str:
+    """Extract date from filename format: YYYYMMDDHHMM_* -> YYYY-MM-DD"""
+    stem = Path(filename).stem
+    # Try to extract YYYYMMDD from the beginning
+    if len(stem) >= 8 and stem[:8].isdigit():
+        year = stem[:4]
+        month = stem[4:6]
+        day = stem[6:8]
+        return f"{year}-{month}-{day}"
+    return ""
+
+
+def _extract_audio_name_from_filename(filename: str) -> str:
+    """Extract audio name from filename (stem without extension)"""
+    stem = Path(filename).stem
+    # Extract up to the first underscore after date/time pattern
+    # Format: YYYYMMDDHHMM_LANG_CODE -> YYYYMMDDHHMM_LANG_CODE
+    # Or if it has Segment: YYYYMMDDHHMM_LANG_CODE_Segment_XXX -> YYYYMMDDHHMM_LANG_CODE
+    if "_Segment_" in stem:
+        return stem.split("_Segment_")[0]
+    return stem
+
+
+def _get_language_name_lowercase(language_code: Optional[str], language_name: Optional[str]) -> str:
+    """Get lowercase language name from code or name"""
+    if language_code:
+        code_upper = str(language_code).upper()
+        if code_upper in LANG_CODE_MAP:
+            return LANG_CODE_MAP[code_upper][0].lower()
+    if language_name:
+        return str(language_name).lower()
+    return ""
+
+
+def _get_language_name_capitalized(language_code: Optional[str], language_name: Optional[str]) -> str:
+    """Get capitalized language name from code or name"""
+    if language_code:
+        code_upper = str(language_code).upper()
+        if code_upper in LANG_CODE_MAP:
+            return LANG_CODE_MAP[code_upper][0]  # Already capitalized
+    if language_name:
+        return str(language_name).capitalize()
+    return ""
+
+
 def build_language_payload(segments: Iterable[LanguageSegment]) -> List[dict]:
     payload = []
     for seg in segments:
@@ -89,6 +134,11 @@ def run_pipeline(
     segment_payload = build_language_payload(language_segments)
     if not segment_payload:
         raise ValueError("No language segments available to drive audio splitting.")
+    print("\n" + "="*70)
+    print("JSON PAYLOAD BEING PASSED TO split_audio.py:")
+    print("="*70)
+    print(json.dumps(segment_payload, indent=2, ensure_ascii=False))
+    print("="*70 + "\n")    
 
     splitter = AudioSplitter()
     segment_metadata = splitter.segment_by_language(
@@ -114,14 +164,81 @@ def run_pipeline(
             result["language_code"] = language_code
             result["source_segment_start"] = seg_meta.get("source_language_start")
             result["source_segment_end"] = seg_meta.get("source_language_end")
+            result["segment_file"] = str(segment_path)  # Store segment file path
+            # Calculate duration from start/end times if not present
+            duration = seg_meta.get("duration")
+            if duration is None:
+                start_time = seg_meta.get("start_time", 0.0)
+                end_time = seg_meta.get("end_time", 0.0)
+                duration = end_time - start_time
+            result["duration"] = duration
             per_segment_results.append(result)
     finally:
         processor.cleanup_temp()
 
+    # Determine majority language by calculating total duration per language
+    from collections import defaultdict
+    language_durations = defaultdict(float)
+    for seg_payload in segment_payload:
+        lang_code = seg_payload.get("language_code")
+        lang_name = seg_payload.get("language")
+        lang_lower = _get_language_name_lowercase(lang_code, lang_name)
+        duration = seg_payload.get("duration", 0.0)
+        if lang_lower:
+            language_durations[lang_lower] += duration
+    
+    # Get the majority language (language with most total duration)
+    majority_language_lower = ""
+    if language_durations:
+        majority_language_lower = max(language_durations.items(), key=lambda x: x[1])[0]
+    
+    # Get capitalized version of majority language
+    majority_language_capitalized = ""
+    if majority_language_lower and segment_payload:
+        # Find the first segment with this language to get code/name
+        for seg_payload in segment_payload:
+            lang_code = seg_payload.get("language_code")
+            lang_name = seg_payload.get("language")
+            lang_lower = _get_language_name_lowercase(lang_code, lang_name)
+            if lang_lower == majority_language_lower:
+                majority_language_capitalized = _get_language_name_capitalized(lang_code, lang_name)
+                break
+
+    # Extract date and audio name from original filename
+    date_str = _extract_date_from_filename(str(audio_file))
+    audio_name = _extract_audio_name_from_filename(str(audio_file))
+    total_segments = len(per_segment_results)
+    main_audio_link = str(audio_file)
+
+    # Build new JSON structure for each segment
+    segment_outputs = []
+    for idx, result in enumerate(per_segment_results, 1):
+        segment_language_code = result.get("language_code")
+        segment_language_name = result.get("language")
+        segment_language_capitalized = _get_language_name_capitalized(segment_language_code, segment_language_name)
+        
+        # multilingual_to is always the segment's own language (capitalized)
+        multilingual_to = segment_language_capitalized if segment_language_capitalized else ""
+
+        segment_output = {
+            "date": date_str,
+            "audio": result.get("segment_file", ""),
+            "text": result.get("transcription_text", ""),
+            "language": majority_language_capitalized,  # Always majority language
+            "multilingual_to": multilingual_to,  # Segment's own language
+            "audio_name": audio_name,
+            "segment_no": idx,
+            "total_segments": total_segments,
+            "audio_duration": result.get("duration", 0.0),
+            "word_count": result.get("word_count", 0),
+            "main_audio_link": main_audio_link,
+        }
+        segment_outputs.append(segment_output)
+
     summary = {
         "audio_file": str(audio_file),
         "language_segments": segment_payload,
-        "segment_outputs": per_segment_results,
+        "segment_outputs": segment_outputs,
     }
 
     summary_path = segment_output_dir.parent / f"{audio_file.stem}_pipeline_summary.json"
@@ -133,7 +250,7 @@ def run_pipeline(
 
 
 def main():
-    audio_file = Path(r"D:\Doctor_23_oct2025\202510271101_HIN_001.mp3")
+    audio_file = Path(r"D:\Doctor_23_oct2025\202510232017_HIN_001.mp3")
     output_root = Path(r"D:\pipeline_output")
     segment_output_dir = output_root / "segments"
 

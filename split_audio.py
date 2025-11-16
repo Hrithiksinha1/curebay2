@@ -446,11 +446,11 @@ class AudioSplitter:
         self,
         source_stem: str,
         language_code: str,
-        language_counts: Dict[str, int],
+        segment_counter: List[int],
         export_format: str,
     ) -> str:
-        language_counts[language_code] += 1
-        return f"{source_stem}_{language_code.lower()}_{language_counts[language_code]:03d}.{export_format}"
+        segment_counter[0] += 1
+        return f"{source_stem}_Segment_{segment_counter[0]:03d}.{export_format}"
 
     def _export_language_clip(
         self,
@@ -458,14 +458,14 @@ class AudioSplitter:
         output_dir: Path,
         source_stem: str,
         language_code: str,
-        language_counts: Dict[str, int],
+        segment_counter: List[int],
         export_format: str,
         start_time: float,
         end_time: float,
         source_segment_start: float,
         source_segment_end: float,
     ) -> Dict[str, Union[str, float]]:
-        filename = self._allocate_segment_filename(source_stem, language_code, language_counts, export_format)
+        filename = self._allocate_segment_filename(source_stem, language_code, segment_counter, export_format)
         filepath = output_dir / filename
         clip_audio.export(str(filepath), format=export_format)
         print(f"  ✓ {filename} ({end_time - start_time:.2f}s, language={language_code})")
@@ -487,7 +487,7 @@ class AudioSplitter:
         output_dir: Path,
         source_stem: str,
         language_code: str,
-        language_counts: Dict[str, int],
+        segment_counter: List[int],
         offset_seconds: float,
         export_format: str,
     ) -> List[Dict[str, Union[str, float]]]:
@@ -508,7 +508,7 @@ class AudioSplitter:
                     output_dir,
                     source_stem,
                     language_code,
-                    language_counts,
+                    segment_counter,
                     export_format,
                     start_time=offset_seconds,
                     end_time=offset_seconds + segment_duration,
@@ -525,7 +525,7 @@ class AudioSplitter:
                     output_dir,
                     source_stem,
                     language_code,
-                    language_counts,
+                    segment_counter,
                     export_format,
                     start_time=offset_seconds,
                     end_time=offset_seconds + segment_duration,
@@ -536,7 +536,7 @@ class AudioSplitter:
 
         def filename_builder(_split: Dict[str, float]) -> str:
             return self._allocate_segment_filename(
-                source_stem, language_code, language_counts, export_format
+                source_stem, language_code, segment_counter, export_format
             )
 
         exported_files, _padding = self.export_segments_with_padding(
@@ -631,7 +631,7 @@ class AudioSplitter:
 
         print(f"\nSegmenting {audio_path} using {len(normalized_segments)} language segments…")
 
-        language_counts: Dict[str, int] = defaultdict(int)
+        segment_counter: List[int] = [0]
         results: List[Dict[str, Union[str, float]]] = []
 
         for seg in normalized_segments:
@@ -662,7 +662,7 @@ class AudioSplitter:
                         output_dir=output_dir,
                         source_stem=source_stem,
                         language_code=language_code,
-                        language_counts=language_counts,
+                        segment_counter=segment_counter,
                         offset_seconds=start,
                         export_format=chosen_format,
                     )
@@ -673,7 +673,7 @@ class AudioSplitter:
                     output_dir=output_dir,
                     source_stem=source_stem,
                     language_code=language_code,
-                    language_counts=language_counts,
+                    segment_counter=segment_counter,
                     export_format=chosen_format,
                     start_time=start,
                     end_time=end,
